@@ -972,7 +972,6 @@ TRANSACTION(ttLOAN_SET, 80, LoanSet,
     }),
     ({
     {sfLoanBrokerID, SoeRequired},
-    {sfVaultID, SoeOptional},
     {sfData, SoeOptional},
     {sfCounterparty, SoeOptional},
     {sfCounterpartySignature, SoeOptional},

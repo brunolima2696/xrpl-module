@@ -50,8 +50,6 @@ static_assert(kMinInvestmentPeriod >= LoanSet::kMinPaymentInterval + kLoanRedemp
 bool
 LoanSet::checkExtraFeatures(PreflightContext const& ctx)
 {
-    if (ctx.tx.isFieldPresent(sfVaultID) && !ctx.rules.enabled(featurePistisLending))
-        return false;
     return checkLendingProtocolDependencies(ctx.rules, ctx.tx);
 }
 
@@ -67,9 +65,6 @@ LoanSet::preflight(PreflightContext const& ctx)
     using namespace lending;
 
     auto const& tx = ctx.tx;
-
-    if (auto const vault = tx[~sfVaultID]; vault && *vault == beast::kZero)
-        return temMALFORMED;
 
     if (tx.isFieldPresent(sfSponsorFlags) && isReserveSponsored(tx))
     {
@@ -236,12 +231,11 @@ getStartDate(ReadView const& view)
 
 namespace {
 
-// Read-only selection shared by preclaim and apply. Order is the persisted
-// AcceptedCredentials order; the signature-time state is never trusted.
+// The policy comes from the LoanBroker's Vault (its VaultID is immutable);
+// candidates are checked in the persisted AcceptedCredentials order.
 TER
 checkBorrowerCredentials(
     ReadView const& view,
-    STTx const& tx,
     SLE const& vault,
     AccountID const& borrower,
     SLE::const_pointer* selected = nullptr)
@@ -249,15 +243,9 @@ checkBorrowerCredentials(
     if (!view.rules().enabled(featurePistisLending))
         return tesSUCCESS;
 
-    auto const vaultID = tx[~sfVaultID];
-    if (vaultID && *vaultID != vault.key())
-        return tecNO_PERMISSION;
-
     auto const domainID = vault[~sfBorrowerDomainID];
     if (!domainID)
         return tesSUCCESS;
-    if (!vaultID)
-        return tecNO_PERMISSION;
 
     auto const domain = view.read(keylet::permissionedDomain(*domainID));
     if (!domain)
@@ -376,8 +364,9 @@ LoanSet::preclaim(PreclaimContext const& ctx)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     }
 
-    if (auto const ret = checkBorrowerCredentials(ctx.view, tx, *vault, borrower);
-        !isTesSuccess(ret))
+    // tecEXPIRED is left to doApply, which deletes the expired credentials (XLS-70).
+    if (auto const ret = checkBorrowerCredentials(ctx.view, *vault, borrower);
+        !isTesSuccess(ret) && ret != tecEXPIRED)
         return ret;
 
     if (ctx.view.rules().enabled(featureLendingProtocolV1_1))
@@ -516,10 +505,20 @@ LoanSet::doApply()
     auto const counterparty = tx[~sfCounterparty].value_or(brokerOwner);
     auto const borrower = counterparty == brokerOwner ? accountID_ : counterparty;
     SLE::const_pointer selectedCredential;
-    if (auto const ret =
-            checkBorrowerCredentials(view, tx, *vaultSle, borrower, &selectedCredential);
-        !isTesSuccess(ret))
-        return ret;
+    if (view.rules().enabled(featurePistisLending))
+    {
+        if (auto const domainID = (*vaultSle)[~sfBorrowerDomainID])
+        {
+            // The deletions survive the tec via Transactor::processPersistentChanges.
+            if (auto const ret = verifyValidDomain(view, borrower, *domainID, j_);
+                !isTesSuccess(ret))
+                return ret;
+        }
+        if (auto const ret =
+                checkBorrowerCredentials(view, *vaultSle, borrower, &selectedCredential);
+            !isTesSuccess(ret))
+            return tecINTERNAL;  // LCOV_EXCL_LINE
+    }
     auto const borrowerSle = view.peek(keylet::account(borrower));
     if (!borrowerSle)
     {

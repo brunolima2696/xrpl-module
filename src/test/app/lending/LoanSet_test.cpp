@@ -12,6 +12,7 @@
 #include <test/jtx/pay.h>
 #include <test/jtx/permissioned_domains.h>
 #include <test/jtx/trust.h>
+#include <test/jtx/utility.h>
 #include <test/jtx/vault.h>
 
 #include <xrpl/basics/Number.h>
@@ -24,6 +25,8 @@
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
@@ -843,14 +846,15 @@ private:
         Account const secondIssuer{"pistis-second-issuer"};
         std::string const type = "PISTIS:CREDIT-ELIG:B:v1";
 
-        // 0 absent; 1 unaccepted; 2 expired; 3 revoked after signing;
-        // 4 wrong issuer; 5 wrong type; 6 depositor only; 7 valid;
-        // 8 multiple valid alternatives; 9 deleted domain;
-        // 10 missing VaultID; 11 wrong VaultID; 12 expired + valid alternative;
-        // 13 zero VaultID; 14 reuse in a second Vault.
+        // 0 absent; 1 unaccepted; 2 expired (deleted on tecEXPIRED);
+        // 3 revoked after signing; 4 wrong issuer; 5 wrong type;
+        // 6 depositor only; 7 valid; 8 multiple valid alternatives;
+        // 9 deleted domain; 10 VaultID field is not part of LoanSet;
+        // 11 expired + valid alternative; 12 reuse in a second Vault.
+        std::string const otherType = "PISTIS:OTHER:v1";
         for (bool const brokerSubmits : {false, true})
         {
-            for (unsigned scenario = 0; scenario != 15; ++scenario)
+            for (unsigned scenario = 0; scenario != 13; ++scenario)
             {
                 testcase(
                     "Pistis credentials " + std::to_string(scenario) +
@@ -884,13 +888,22 @@ private:
                                                               : type;
                     auto credential =
                         credentials::create(borrower, credentialIssuer, credentialType);
-                    if (scenario == 2 || scenario == 12)
+                    if (scenario == 2 || scenario == 11)
                         credential[sfExpiration] = env.now().time_since_epoch().count() + 30;
                     env(credential);
                     if (scenario != 1)
                         env(credentials::accept(borrower, credentialIssuer, credentialType));
+                    if (scenario == 2)
+                    {
+                        // Expired too, but its pair is not accepted by the domain:
+                        // LoanSet must leave it alone.
+                        auto other = credentials::create(borrower, issuer, otherType);
+                        other[sfExpiration] = env.now().time_since_epoch().count() + 30;
+                        env(other);
+                        env(credentials::accept(borrower, issuer, otherType));
+                    }
                     env.close();
-                    if (scenario == 2 || scenario == 12)
+                    if (scenario == 2 || scenario == 11)
                     {
                         env.close(env.now() + std::chrono::seconds{60});
                         env.close();
@@ -904,7 +917,7 @@ private:
                         {.depositor = borrower, .id = broker.vaultID, .amount = asset(100)}));
                     env.close();
                 }
-                if (scenario == 8 || scenario == 12)
+                if (scenario == 8 || scenario == 11)
                 {
                     env(credentials::create(borrower, secondIssuer, type));
                     env(credentials::accept(borrower, secondIssuer, type));
@@ -916,19 +929,17 @@ private:
                     env.close();
                 }
 
-                TER const expected = scenario == 13 ? TER{temMALFORMED}
+                TER const expected = scenario == 10 ? TER{temMALFORMED}
                     : scenario == 2                 ? TER{tecEXPIRED}
                     : scenario == 9                 ? TER{tecOBJECT_NOT_FOUND}
-                    : (scenario == 7 || scenario == 8 || scenario == 12 || scenario == 14)
+                    : (scenario == 7 || scenario == 8 || scenario == 11 || scenario == 12)
                     ? TER{tesSUCCESS}
                     : TER{tecNO_PERMISSION};
                 auto tx =
                     set(brokerSubmits ? lender : borrower, broker.brokerID, asset(100).value());
-                if (scenario != 10)
-                    tx[sfVaultID] = to_string(
-                        scenario == 13       ? uint256{}
-                            : scenario == 11 ? uint256{1}
-                                             : broker.vaultID);
+                // Valid credential: only the extra VaultID field can fail scenario 10.
+                if (scenario == 10)
+                    tx[sfVaultID] = to_string(broker.vaultID);
                 if (brokerSubmits)
                     tx[sfCounterparty] = borrower.human();
                 auto signedTx = env.jt(
@@ -936,6 +947,20 @@ private:
                     Sig(sfCounterpartySignature, brokerSubmits ? borrower : lender),
                     Fee(env.current()->fees().base * 5),
                     Ter(expected));
+                if (scenario == 10)
+                {
+                    BEAST_EXPECT(!signedTx.stx);
+                    std::string got;
+                    try
+                    {
+                        STTx{jtx::parse(signedTx.jv)};
+                    }
+                    catch (STObject::FieldErr const& err)
+                    {
+                        got = err.what();
+                    }
+                    BEAST_EXPECT(got == "Field 'VaultID' found in disallowed location.");
+                }
                 if (scenario == 3)
                 {
                     // The fully signed transaction must not retain old authorization.
@@ -950,13 +975,23 @@ private:
                 env.submit(signedTx);
                 env.close();
                 auto const created = env.le(loanKey);
+                auto const expiredKey = keylet::credential(borrower, issuer, makeSlice(type));
+                if (scenario == 2)
+                {
+                    // The matching expired credential is deleted; the unrelated one stays.
+                    BEAST_EXPECT(!env.le(expiredKey));
+                    BEAST_EXPECT(
+                        env.le(keylet::credential(borrower, issuer, makeSlice(otherType))));
+                }
                 if (isTesSuccess(expected))
                 {
                     if (!BEAST_EXPECT(created))
                         continue;
+                    if (scenario == 11)
+                        BEAST_EXPECT(!env.le(expiredKey));
                     auto const pairs = env.le(keylet::permissionedDomain(domainID))
                                            ->getFieldArray(sfAcceptedCredentials);
-                    auto const expectedIssuer = scenario == 12 ? secondIssuer.id()
+                    auto const expectedIssuer = scenario == 11 ? secondIssuer.id()
                         : scenario == 8                        ? pairs[0].getAccountID(sfIssuer)
                                                                : issuer.id();
                     BEAST_EXPECT(created->at(sfCredentialIssuer) == expectedIssuer);
@@ -964,18 +999,21 @@ private:
                         created->getFieldVL(sfCredentialType) ==
                         std::vector<std::uint8_t>(type.begin(), type.end()));
 
+                    auto remove = Vault::set({.owner = lender, .id = broker.vaultID});
+                    remove[sfBorrowerDomainID] = to_string(uint256{});
+                    env(remove, Ter(tecNO_PERMISSION));
                     auto update = Vault::set({.owner = lender, .id = broker.vaultID});
-                    update[sfBorrowerDomainID] = to_string(uint256{});
+                    update[sfBorrowerDomainID] = to_string(depositorDomainID);
                     env(update, Ter(tecHAS_OBLIGATIONS));
 
-                    if (scenario == 14)
+                    if (scenario == 12)
                     {
                         auto const second = createVaultAndBroker(env, asset, lender, params);
                         auto const secondLoan = keylet::loan(
                             second.brokerID,
-                            SeqProxy::rawSequence(env.le(second.brokerKeylet())->at(sfLoanSequence)));
+                            SeqProxy::rawSequence(
+                                env.le(second.brokerKeylet())->at(sfLoanSequence)));
                         auto secondTx = set(borrower, second.brokerID, asset(100).value());
-                        secondTx[sfVaultID] = to_string(second.vaultID);
                         env(secondTx,
                             Sig(sfCounterpartySignature, lender),
                             Fee(env.current()->fees().base * 5));
@@ -986,7 +1024,8 @@ private:
                     }
 
                     // Revocation is not an authorization requirement for repayment.
-                    env(credentials::deleteCred(issuer, borrower, issuer, type));
+                    auto const& revoker = scenario == 11 ? secondIssuer : issuer;
+                    env(credentials::deleteCred(revoker, borrower, revoker, type));
                     env.close();
                     // The only scheduled installment requires a regular payment.
                     env(loan::pay(borrower, loanKey.key, asset(100)));
@@ -1003,9 +1042,11 @@ private:
                     env(loan::del(borrower, loanKey.key));
                     env.close();
                     BEAST_EXPECT(!env.le(loanKey));
+                    env(remove, Ter(tecNO_PERMISSION));
                     env(update);
                     env.close();
-                    BEAST_EXPECT(!env.le(broker.vaultKeylet())->isFieldPresent(sfBorrowerDomainID));
+                    BEAST_EXPECT(
+                        env.le(broker.vaultKeylet())->at(sfBorrowerDomainID) == depositorDomainID);
                 }
                 else
                 {
@@ -1057,7 +1098,8 @@ private:
                 }
             };
             submit(false, tesSUCCESS);
-            submit(true, enabled ? TER{tesSUCCESS} : TER{temDISABLED});
+            // VaultID is not a LoanSet field, with or without the amendment.
+            submit(true, temMALFORMED);
         }
     }
 
@@ -1103,20 +1145,48 @@ private:
             env(update, Ter(enabled ? TER{tesSUCCESS} : TER{temDISABLED}));
             if (!enabled)
                 continue;
-            update[sfBorrowerDomainID] = to_string(uint256{});
+            env.close();
+            env(pdomain::setTx(issuer.id(), {{issuer, "PISTIS:CREDIT-ELIG:B:v2"}}));
+            auto const secondDomainID = pdomain::getNewDomain(env.meta());
+            env.close();
+            auto const domainOf = [&](Keylet const& key) {
+                return env.le(key)->at(~sfBorrowerDomainID);
+            };
+            auto remove = Vault::set({.owner = owner, .id = vaultKey.key});
+            remove[sfBorrowerDomainID] = to_string(uint256{});
+
+            env(remove, Ter(tecNO_PERMISSION));
+            env.close();
+            BEAST_EXPECT(domainOf(vaultKey) == domainID);
+            update[sfBorrowerDomainID] = to_string(secondDomainID);
             env(update);
             env.close();
-            BEAST_EXPECT(!env.le(vaultKey)->isFieldPresent(sfBorrowerDomainID));
-            update[sfBorrowerDomainID] = to_string(domainID);
-            env(update);
+            BEAST_EXPECT(domainOf(vaultKey) == secondDomainID);
+
+            // A Vault created without a policy may get one later; zero is a no-op.
+            std::tie(tx, vaultKey) = vault.create({.owner = owner, .asset = xrpIssue()});
+            env(tx);
             env.close();
+            auto first = Vault::set({.owner = owner, .id = vaultKey.key});
+            first[sfBorrowerDomainID] = to_string(uint256{});
+            env(first);
+            env.close();
+            BEAST_EXPECT(!domainOf(vaultKey));
+            first[sfBorrowerDomainID] = to_string(domainID);
+            env(first);
+            env.close();
+            BEAST_EXPECT(domainOf(vaultKey) == domainID);
+            remove[sfVaultID] = to_string(vaultKey.key);
+            env(remove, Ter(tecNO_PERMISSION));
+
             env(vault.deposit({.depositor = owner, .id = vaultKey.key, .amount = XRP(100)}));
             env.close();
-            // Same reference is a no-op; removal and replacement are changes.
-            env(update);
-            update[sfBorrowerDomainID] = to_string(uint256{});
-            env(update, Ter(tecHAS_OBLIGATIONS));
+            env(first);
+            first[sfBorrowerDomainID] = to_string(secondDomainID);
+            env(first, Ter(tecHAS_OBLIGATIONS));
+            env(remove, Ter(tecNO_PERMISSION));
             env.close();
+            BEAST_EXPECT(domainOf(vaultKey) == domainID);
         }
     }
 
