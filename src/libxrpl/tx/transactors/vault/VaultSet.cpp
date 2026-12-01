@@ -93,6 +93,12 @@ VaultSet::preclaim(PreclaimContext const& ctx)
     if (auto const domain = ctx.tx[~sfBorrowerDomainID])
     {
         auto const current = vault->at(~sfBorrowerDomainID).value_or(uint256{});
+        // Fail-closed: a borrower policy can be replaced but never removed.
+        if (*domain == beast::kZero && current != beast::kZero)
+        {
+            JLOG(ctx.j.debug()) << "VaultSet: BorrowerDomainID cannot be removed.";
+            return tecNO_PERMISSION;
+        }
         if (*domain != current)
         {
             if (sleIssuance->at(sfOutstandingAmount) != 0)
@@ -168,13 +174,8 @@ VaultSet::doApply()
     }
 
     // Update mutable flags and fields if given.
-    if (auto const domain = tx[~sfBorrowerDomainID])
-    {
-        if (*domain != beast::kZero)
-            vault->at(sfBorrowerDomainID) = *domain;
-        else if (vault->isFieldPresent(sfBorrowerDomainID))
-            vault->makeFieldAbsent(sfBorrowerDomainID);
-    }
+    if (auto const domain = tx[~sfBorrowerDomainID]; domain && *domain != beast::kZero)
+        vault->at(sfBorrowerDomainID) = *domain;
 
     if (tx.isFieldPresent(sfData))
         vault->at(sfData) = tx[sfData];
