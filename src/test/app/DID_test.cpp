@@ -12,6 +12,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
 
@@ -131,7 +132,10 @@ struct DID_test : public beast::unit_test::Suite
         BEAST_EXPECT(ownerCount(env, alice) == 0);
 
         // document is too long
-        env(did::set(alice), did::Document(longString), Ter(temMALFORMED));
+        auto const documentLimit = env.current()->rules().enabled(featurePistisLending)
+            ? kMaxDidDocumentLengthPistis
+            : kMaxDidDocumentLength;
+        env(did::set(alice), did::Document(std::string(documentLimit + 1, 'a')), Ter(temMALFORMED));
         env.close();
         BEAST_EXPECT(ownerCount(env, alice) == 0);
 
@@ -149,6 +153,46 @@ struct DID_test : public beast::unit_test::Suite
         BEAST_EXPECT(ownerCount(env, alice) == expectedOwnerReserve);
 
         // Modifying a DID to become empty is checked in testSetModify
+    }
+
+    void
+    testDocumentLength(FeatureBitset features)
+    {
+        testcase("DIDDocument length");
+
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        env.fund(XRP(5000), alice, bob);
+        env.close();
+
+        auto const pistis = env.current()->rules().enabled(featurePistisLending);
+        auto const limit = pistis ? kMaxDidDocumentLengthPistis : kMaxDidDocumentLength;
+
+        std::string const atLimit(limit, 'd');
+        env(did::set(alice), did::Document(atLimit));
+        env.close();
+        BEAST_EXPECT(ownerCount(env, alice) == 1);
+        if (auto const sle = env.le(keylet::did(alice.id())); BEAST_EXPECT(sle))
+            BEAST_EXPECT(sle->getFieldVL(sfDIDDocument).size() == limit);
+
+        env(did::set(bob), did::Document(std::string(limit + 1, 'd')), Ter(temMALFORMED));
+        env.close();
+        BEAST_EXPECT(ownerCount(env, bob) == 0);
+
+        if (pistis)
+        {
+            env(did::set(bob), did::Document(std::string(kMaxDidDocumentLength + 1, 'd')));
+            env.close();
+            BEAST_EXPECT(ownerCount(env, bob) == 1);
+        }
+
+        std::string const overDefault(kMaxDidUriLength + 1, 'u');
+        env(did::set(alice), did::Uri(overDefault), Ter(temMALFORMED));
+        env(did::set(alice), did::Data(std::string(kMaxDidDataLength + 1, 'x')), Ter(temMALFORMED));
+        env.close();
     }
 
     void
@@ -363,6 +407,9 @@ struct DID_test : public beast::unit_test::Suite
         testEnabled(all);
         testAccountReserve(all);
         testSetInvalid(all);
+        testDocumentLength(all);
+        testDocumentLength(all - featurePistisLending);
+        testSetInvalid(all - featurePistisLending);
         testDeleteInvalid(all);
         testSetValidInitial(all);
         testSetModify(all);
