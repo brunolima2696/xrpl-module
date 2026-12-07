@@ -1,7 +1,7 @@
 name: xrpl-local
 
 # Validated Release build: 7fba8940eee73da5039351c23486641953948dd9
-x-xrpld-image: &xrpld-image ghcr.io/brunolima2696/xrpld@sha256:687a7c9fc389673fa996790d246c6aea5a314cbb4a390c13f96c54e44214ec3e
+x-xrpld-image: &xrpld-image ghcr.io/brunolima2696/xrpld@sha256:289c42c4a56c99e77e9d2c1af282a560d9dcbc01a0b51676c6d98641c24b5622
 
 services:
   xrpld:

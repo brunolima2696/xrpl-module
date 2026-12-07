@@ -74,7 +74,7 @@ docker compose -f docker/compose.yaml up -d --no-build
 ```
 
 O Compose fixa o digest da imagem validada no commit
-`7fba8940eee73da5039351c23486641953948dd9` e baixa a imagem se necessário.
+`7b675588a` (a usada na avaliação da monografia) e baixa a imagem se necessário.
 Para atualizar a versão, altere `x-xrpld-image` no Compose.
 
 O Compose é independente de compilação. Mantém as portas, nomes dos
