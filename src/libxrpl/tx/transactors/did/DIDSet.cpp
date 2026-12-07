@@ -55,7 +55,9 @@ DIDSet::preflight(PreflightContext const& ctx)
         return false;
     };
 
-    if (isTooLong(sfURI, kMaxDidUriLength) || isTooLong(sfDIDDocument, kMaxDidDocumentLength) ||
+    auto const maxDocument = ctx.rules.enabled(featurePistisLending) ? kMaxDidDocumentLengthPistis
+                                                                     : kMaxDidDocumentLength;
+    if (isTooLong(sfURI, kMaxDidUriLength) || isTooLong(sfDIDDocument, maxDocument) ||
         isTooLong(sfData, kMaxDidDataLength))
         return temMALFORMED;
 

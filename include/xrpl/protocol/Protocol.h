@@ -246,9 +246,14 @@ static constexpr int kLoanMaximumPaymentsPerTransaction = 100;
 constexpr std::size_t kMaxTokenUriLength = 256;
 
 /**
- * The maximum length of a Data element inside a DID
+ * The maximum length of a DIDDocument inside a DID
  */
 constexpr std::size_t kMaxDidDocumentLength = 256;
+
+/**
+ * The maximum length of a DIDDocument inside a DID when PistisLending is enabled
+ */
+constexpr std::size_t kMaxDidDocumentLengthPistis = 1024;
 
 /**
  * The maximum length of a URI inside a DID

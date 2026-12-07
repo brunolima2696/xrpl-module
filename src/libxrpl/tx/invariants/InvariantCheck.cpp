@@ -1305,6 +1305,9 @@ NoModifiedUnmodifiableFields::finalize(
                     bad = bad || kFieldChanged(before, after, sfFlags);
                 break;
             case ltLOAN:
+                if (view.rules().enabled(featurePistisLending))
+                    bad = bad || kFieldChanged(before, after, sfCredentialIssuer) ||
+                        kFieldChanged(before, after, sfCredentialType);
                 bad = bad || kFieldChanged(before, after, sfSequence) ||
                     kFieldChanged(before, after, sfOwnerNode) ||
                     kFieldChanged(before, after, sfLoanBrokerNode) ||

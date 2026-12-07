@@ -234,6 +234,53 @@ getStartDate(ReadView const& view)
     return view.header().closeTime.time_since_epoch().count();
 }
 
+namespace {
+
+// The policy comes from the LoanBroker's Vault (its VaultID is immutable);
+// candidates are checked in the persisted AcceptedCredentials order.
+TER
+checkBorrowerCredentials(
+    ReadView const& view,
+    SLE const& vault,
+    AccountID const& borrower,
+    SLE::const_pointer* selected = nullptr)
+{
+    if (!view.rules().enabled(featurePistisLending))
+        return tesSUCCESS;
+
+    auto const domainID = vault[~sfBorrowerDomainID];
+    if (!domainID)
+        return tesSUCCESS;
+
+    auto const domain = view.read(keylet::permissionedDomain(*domainID));
+    if (!domain)
+        return tecOBJECT_NOT_FOUND;
+
+    bool expired = false;
+    for (auto const& pair : domain->getFieldArray(sfAcceptedCredentials))
+    {
+        auto const issuer = pair.getAccountID(sfIssuer);
+        auto const type = pair.getFieldVL(sfCredentialType);
+        auto const credential = view.read(keylet::credential(borrower, issuer, makeSlice(type)));
+        if (!credential)
+            continue;
+        if (credentials::checkExpired(*credential, view.header().parentCloseTime))
+        {
+            expired = true;
+            continue;
+        }
+        if (credential->isFlag(lsfAccepted))
+        {
+            if (selected)
+                *selected = credential;
+            return tesSUCCESS;
+        }
+    }
+    return expired ? tecEXPIRED : tecNO_PERMISSION;
+}
+
+}  // namespace
+
 TER
 LoanSet::preclaim(PreclaimContext const& ctx)
 {
@@ -321,6 +368,11 @@ LoanSet::preclaim(PreclaimContext const& ctx)
         // Should be impossible
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     }
+
+    // tecEXPIRED is left to doApply, which deletes the expired credentials (XLS-70).
+    if (auto const ret = checkBorrowerCredentials(ctx.view, *vault, borrower);
+        !isTesSuccess(ret) && ret != tecEXPIRED)
+        return ret;
 
     auto const vaultVersion = getVaultVersion(vault);
 
@@ -475,6 +527,21 @@ LoanSet::doApply()
 
     auto const counterparty = tx[~sfCounterparty].value_or(brokerOwner);
     auto const borrower = counterparty == brokerOwner ? accountID_ : counterparty;
+    SLE::const_pointer selectedCredential;
+    if (view.rules().enabled(featurePistisLending))
+    {
+        if (auto const domainID = (*vaultSle)[~sfBorrowerDomainID])
+        {
+            // The deletions survive the tec via Transactor::processPersistentChanges.
+            if (auto const ret = verifyValidDomain(view, borrower, *domainID, j_);
+                !isTesSuccess(ret))
+                return ret;
+        }
+        if (auto const ret =
+                checkBorrowerCredentials(view, *vaultSle, borrower, &selectedCredential);
+            !isTesSuccess(ret))
+            return tecINTERNAL;  // LCOV_EXCL_LINE
+    }
     auto const borrowerSle = view.peek(keylet::account(borrower));
     if (!borrowerSle)
     {
@@ -726,6 +793,11 @@ LoanSet::doApply()
     loan->at(sfLoanSequence) = *loanSequenceProxy;
     loan->at(sfLoanBrokerID) = brokerID;
     loan->at(sfBorrower) = borrower;
+    if (selectedCredential)
+    {
+        loan->at(sfCredentialIssuer) = selectedCredential->at(sfIssuer);
+        loan->setFieldVL(sfCredentialType, selectedCredential->getFieldVL(sfCredentialType));
+    }
     // Set all other transaction fields directly from the transaction
     if (tx.isFlag(tfLoanOverpayment))
         loan->setFlag(lsfLoanOverpayment);
