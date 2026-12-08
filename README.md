@@ -17,6 +17,7 @@ não desativa amendments já ativados no ledger.
 | `VaultCreate`, `VaultSet` e `Vault` | Campo opcional `BorrowerDomainID` para a política do Tomador. |
 | `LoanSet` | Sem campo novo: a política vem do Vault do Loan Broker, cujo `VaultID` é imutável. |
 | `Loan` | Registro imutável de `CredentialIssuer` e `CredentialType` utilizados na autorização. |
+| `DIDSet` | Com `PistisLending` ativo, `DIDDocument` de até 1024 bytes, em vez de 256, para o documento DID ficar inteiro no ledger. |
 
 A política do Depositante mantém o `DomainID` nativo, armazenado na emissão
 de cotas do Vault. O comportamento de `VaultDeposit` permanece inalterado.
@@ -55,3 +56,27 @@ de cotas do Vault. O comportamento de `VaultDeposit` permanece inalterado.
   aponta para a versão validada, fixada por digest, sem exigir compilação local.
   Os Dockerfiles permanecem disponíveis para gerar novas imagens.
 - Contas, seeds e estado local excluídos do contexto Docker e ignorados pelo Git.
+
+## Imagem e testes da avaliação
+
+A avaliação da monografia usa o commit `7b675588a` deste fork, publicado como
+`ghcr.io/brunolima2696/xrpld@sha256:289c42c4a56c99e77e9d2c1af282a560d9dcbc01a0b51676c6d98641c24b5622`. É a imagem fixada em `docker/compose.yaml` e nos Composes do
+repositório da aplicação ([xrpl-tcc](https://github.com/brunolima2696/xrpl-tcc)),
+onde estão os cenários de avaliação e as evidências.
+
+O binário da imagem inclui os testes unitários. Para repeti-los sem compilar:
+
+```bash
+docker run --rm --entrypoint /usr/local/bin/xrpld \
+  ghcr.io/brunolima2696/xrpld@sha256:289c42c4a56c99e77e9d2c1af282a560d9dcbc01a0b51676c6d98641c24b5622 \
+  --unittest=LoanSet,Vault,Feature,ServerDefinitions
+docker run --rm --entrypoint /usr/local/bin/xrpld \
+  ghcr.io/brunolima2696/xrpld@sha256:289c42c4a56c99e77e9d2c1af282a560d9dcbc01a0b51676c6d98641c24b5622 \
+  --unittest=DID
+```
+
+A suíte de `LoanSet` contém os testes da extensão (autorização, rejeição,
+compatibilidade sem o amendment, revogação, registro da credencial e restrições
+de `VaultSet`); `Vault`, `Feature` e `ServerDefinitions` conferem o restante do
+protocolo; a de `DID` testa o limite de 1024 bytes com e sem `PistisLending`. Para compilar e testar a partir do código, ver
+[`docker/README.md`](docker/README.md).
